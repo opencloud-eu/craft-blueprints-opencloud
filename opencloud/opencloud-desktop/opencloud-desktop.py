@@ -60,7 +60,6 @@ class subinfo(info.infoclass):
         if self.options.dynamic.enableCrashReporter:
             self.runtimeDependencies["opencloud/libcrashreporter-qt"] = None
             self.buildDependencies["dev-utils/breakpad"] = None
-            self.buildDependencies["dev-utils/symsorter"] = None
 
         if self.options.dynamic.buildBeta:
             self.buildDependencies["python-modules/pillow"] = None
@@ -96,74 +95,6 @@ class Package(CMakePackageBase):
         if self.subinfo.options.dynamic.buildNumber:
             return self.subinfo.options.dynamic.buildNumber
         return super().buildNumber()
-
-    def dumpSymbols(self) -> bool:
-        dest = self.archiveDebugDir() / "symbols"
-        utils.cleanDirectory(dest)
-        allowError = None
-        if CraftCore.compiler.platform.isWindows:
-            skipDumpPattern = r"icu\d\d\.dll|asprintf-0\.dll"
-            if CraftCore.compiler.platform.isWindows:
-                for package in ["libs/runtime", "libs/d3dcompiler", "libs/gettext"]:
-                    dbPackage = CraftCore.installdb.getInstalledPackages(CraftPackageObject.get(package))
-                    if dbPackage:
-                        files = dbPackage[0].getFiles()
-                        skipDumpPattern += "|" + "|".join([re.escape(Path(x[0]).name) for x in files])
-            allowError = re.compile(skipDumpPattern)
-        else:
-            # libs/qt6/qtbase installs .o files...
-            # executing command: /drone/src/linux-64-gcc/dev-utils/bin/symsorter --compress --compress --output /drone/src/linux-64-gcc/build/opencloud/opencloud-client/archive-dbg/symbols /drone/src/linux-64-gcc/qml/Qt/test/controls/objects-RelWithDebInfo/QuickControlsTestUtilsPrivate_resources_1/.rcc/qrc_qmake_Qt_test_controls.cpp.o /drone/src/linux-64-gcc/qml/Qt/test/controls/objects-RelWithDebInfo/QuickControlsTestUtilsPrivate_resources_1/.rcc/qrc_qmake_Qt_test_controls.cpp.o.debug
-            #
-            # Sorting debug information files
-            #
-            # qrc_qmake_Qt_test_controls.cpp.o (rel, x86_64) -> /drone/src/linux-64-gcc/build/opencloud/opencloud-client/archive-dbg/symbols/00/0000e90000000000000000009f79900/executable
-            #
-            # error: failed to process file qrc_qmake_Qt_test_controls.cpp.o.debug
-            #
-            #   caused by failed to generate debug identifier
-            allowError = re.compile(r".*\.o")
-
-        for binaryFile in utils.filterDirectoryContent(
-            self.archiveDir(), whitelist=lambda x, root: utils.isBinary(os.path.join(root, x)), blacklist=lambda x, root: True
-        ):
-            binaryFile = Path(binaryFile)
-            # Assume all files are installed and the symbols are located next to the binary
-            # TODO:
-            installedBinary = CraftCore.standardDirs.craftRoot() / binaryFile.relative_to(self.archiveDir())
-            if not installedBinary.exists():
-                CraftCore.log.warning(f"{installedBinary} does not exist")
-                return False
-
-            if CraftCore.compiler.platform.isWindows:
-                symbolFile = Path(f"{installedBinary}.pdb")
-                if not symbolFile.exists():
-                    pdb = utils.getPDBForBinary(installedBinary)
-                    if pdb:
-                        symbolFile = installedBinary.parent / utils.getPDBForBinary(installedBinary).name
-            elif CraftCore.compiler.platform.isMacOS:
-                debugInfoPath = installedBinary
-                bundleDir = list(filter(lambda x: x.name.endswith(".framework") or x.name.endswith(".app"), debugInfoPath.parents))
-                if bundleDir:
-                    debugInfoPath = bundleDir[-1]
-                debugInfoPath = Path(f"{debugInfoPath}.dSYM/Contents/Resources/DWARF/") / installedBinary.name
-                if debugInfoPath.exists():
-                    symbolFile = debugInfoPath
-            elif CraftCore.compiler.platform.isUnix:
-                symbolFile = Path(f"{installedBinary}.debug")
-
-            if not symbolFile.exists():
-                if allowError and allowError.match(binaryFile.name):
-                    # ignore errors in files matching allowError
-                    continue
-                CraftCore.log.warning(f"{symbolFile} does not exist")
-                return False
-            if not utils.system(["symsorter", "--compress", "--compress", "--output", dest, installedBinary, symbolFile]):
-                if allowError and allowError.match(binaryFile.name):
-                    # ignore errors in files matching allowError
-                    CraftCore.log.warning(f"Ignoring error for {binaryFile.name}")
-                    continue
-                return False
-        return True
 
     def openCloudVersion(self, withSuffix: bool = True) -> str:
         versionFile = self.sourceDir() / "VERSION.cmake"
@@ -271,12 +202,6 @@ class Package(CMakePackageBase):
         if not CraftCore.compiler.platform.isLinux:
             self.ignoredPackages += ["libs/dbus"]
         return super().createPackage()
-
-    def preArchiveMove(self):
-        if self.subinfo.options.dynamic.enableCrashReporter:
-            if not self.dumpSymbols():
-                return False
-        return super().preArchiveMove()
 
     def preArchive(self):
         if self.subinfo.options.dynamic.buildBeta:
